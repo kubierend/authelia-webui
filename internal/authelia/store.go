@@ -50,6 +50,7 @@ type Client struct {
 	GrantTypes              []string       `json:"grantTypes"`
 	ResponseTypes           []string       `json:"responseTypes"`
 	AuthorizationPolicy     string         `json:"authorizationPolicy"`
+	AllowedGroups           []string       `json:"allowedGroups"`
 	RequirePKCE             bool           `json:"requirePkce"`
 	TokenEndpointAuthMethod string         `json:"tokenEndpointAuthMethod,omitempty"`
 	Extra                   map[string]any `json:"extra,omitempty"`
@@ -228,7 +229,7 @@ func (s *Store) ListClients() ([]Client, error) {
 
 	result := make([]Client, 0, len(clients.Content))
 	for _, item := range clients.Content {
-		result = append(result, Client{
+		client := Client{
 			ClientID:                stringValue(item, "client_id"),
 			ClientName:              stringValue(item, "client_name"),
 			Public:                  boolValue(item, "public"),
@@ -240,7 +241,17 @@ func (s *Store) ListClients() ([]Client, error) {
 			RequirePKCE:             boolValue(item, "require_pkce"),
 			TokenEndpointAuthMethod: stringValue(item, "token_endpoint_auth_method"),
 			Extra:                   extraClientFields(item),
-		})
+			AllowedGroups:           []string{},
+		}
+		// A custom policy: show the groups it allows; for the UI's own policy show its level.
+		if node := customPolicy(root, client.AuthorizationPolicy); node != nil {
+			level, groups := policyGroups(node)
+			client.AllowedGroups = groups
+			if client.AuthorizationPolicy == managedPolicyName(client.ClientID) && level != "" {
+				client.AuthorizationPolicy = level
+			}
+		}
+		result = append(result, client)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ClientID < result[j].ClientID })
 	return result, nil
@@ -277,7 +288,11 @@ func (s *Store) CreateClient(req CreateClientRequest) (CreatedClient, error) {
 		clientSecretDigest = material.Digest
 	}
 
-	clients.Content = append(clients.Content, clientNode(client, clientSecretDigest))
+	stored := client
+	if stored.AuthorizationPolicy, err = applyClientGroups(root, client); err != nil {
+		return CreatedClient{}, err
+	}
+	clients.Content = append(clients.Content, clientNode(stored, clientSecretDigest))
 
 	if err := writeYAML(s.configFile, root); err != nil {
 		return CreatedClient{}, err
@@ -321,7 +336,11 @@ func (s *Store) UpdateClient(id string, req Client) (CreatedClient, error) {
 			digest = material.Digest
 		}
 	}
-	clients.Content[index] = clientNode(client, digest)
+	stored := client
+	if stored.AuthorizationPolicy, err = applyClientGroups(root, client); err != nil {
+		return CreatedClient{}, err
+	}
+	clients.Content[index] = clientNode(stored, digest)
 
 	if err := writeYAML(s.configFile, root); err != nil {
 		return CreatedClient{}, err
@@ -347,6 +366,9 @@ func (s *Store) DeleteClient(id string) error {
 		return fmt.Errorf("client %q not found", id)
 	}
 	clients.Content = append(clients.Content[:index], clients.Content[index+1:]...)
+	if _, err := applyClientGroups(root, Client{ClientID: id}); err != nil {
+		return err
+	}
 	return writeYAML(s.configFile, root)
 }
 
@@ -464,6 +486,7 @@ func normalizeClient(client Client) Client {
 	client.GrantTypes = defaultList(cleanList(client.GrantTypes), []string{"authorization_code"})
 	client.ResponseTypes = defaultList(cleanList(client.ResponseTypes), []string{"code"})
 	client.AuthorizationPolicy = defaultString(strings.TrimSpace(client.AuthorizationPolicy), "two_factor")
+	client.AllowedGroups = cleanList(client.AllowedGroups)
 	client.TokenEndpointAuthMethod = strings.TrimSpace(client.TokenEndpointAuthMethod)
 	client.Extra = cleanExtra(client.Extra)
 	return client

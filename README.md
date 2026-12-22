@@ -4,8 +4,9 @@ Small standalone admin UI for file-backed Authelia installs.
 
 It edits:
 
-- `users_database.yml`
-- `identity_providers.oidc.clients` in `configuration.yml`
+- `users_database.yml` (users and their groups)
+- `access_control` in `configuration.yml` (default policy and rules)
+- `identity_providers.oidc.clients` and the authorization policies it creates for them in `configuration.yml`
 
 It can create, edit, and delete users and OIDC clients. Passwords and client secrets are generated through the Authelia CLI and shown once after creation or rotation.
 
@@ -16,6 +17,10 @@ Authelia’s file backend is simple and reliable, but hand-editing users, OIDC c
 ## Features
 
 - User create, edit, delete, disable, and password reset
+- Groups: members, plus which sites (access rules) and OIDC clients each group can use
+- Access rules: default policy and ordered rules with domains, groups/users and policy; keys the UI does not edit
+  (`networks`, `resources`, `methods`, `domain_regex`, `query`) are kept
+- Allowed groups per OIDC client: the UI writes an authorization policy `webui_<client>` that denies everyone else
 - OIDC client create, edit, delete, and secret rotation
 - Authelia-generated Argon2 password hashes
 - Authelia-generated PBKDF2 OIDC client secrets
@@ -81,7 +86,10 @@ npm --prefix web run build
 
 ## Notes
 
-- Authelia still needs to reload or watch its config files before changes become active.
+- Authelia still needs to reload or watch its config files before changes become active. Changes to access rules
+  and OIDC clients need an Authelia restart.
+- A group cannot be deleted while a rule or client still names it: removing the subject from a rule would open the
+  rule to everyone.
 - Generated passwords and client secrets are only shown once.
 - Manual secret entry is intentionally not supported; the Authelia CLI is the single source for generated secret material.
 - Presets are best-effort helpers based on Authelia’s integration docs. Check the rendered application setup notes before saving a client.

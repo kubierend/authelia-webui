@@ -32,6 +32,11 @@ type store interface {
 	UpdateClient(string, authelia.Client) (authelia.CreatedClient, error)
 	DeleteClient(string) error
 	RotateClientSecret(string) (authelia.SecretMaterial, error)
+	ListGroups() ([]authelia.Group, error)
+	SaveGroup(string, authelia.SaveGroupRequest) error
+	DeleteGroup(string) error
+	GetAccessControl() (authelia.AccessControl, error)
+	UpdateAccessControl(authelia.AccessControl) (authelia.AccessControl, error)
 }
 
 func NewRouter(cfg Config, store store, static embed.FS) http.Handler {
@@ -119,6 +124,42 @@ func NewRouter(cfg Config, store store, static embed.FS) http.Handler {
 		secret, err := store.RotateClientSecret(r.PathValue("id"))
 		respondCreated(w, secret, err)
 	})
+	mux.HandleFunc("GET /api/groups", func(w http.ResponseWriter, r *http.Request) {
+		groups, err := store.ListGroups()
+		respond(w, groups, err)
+	})
+	mux.HandleFunc("PUT /api/groups/{name}", func(w http.ResponseWriter, r *http.Request) {
+		var req authelia.SaveGroupRequest
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := store.SaveGroup(r.PathValue("name"), req); err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("DELETE /api/groups/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if err := store.DeleteGroup(r.PathValue("name")); err != nil {
+			writeError(w, statusFor(err), err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /api/access", func(w http.ResponseWriter, r *http.Request) {
+		ac, err := store.GetAccessControl()
+		respond(w, ac, err)
+	})
+	mux.HandleFunc("PUT /api/access", func(w http.ResponseWriter, r *http.Request) {
+		var req authelia.AccessControl
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		ac, err := store.UpdateAccessControl(req)
+		respond(w, ac, err)
+	})
 	assets, err := fs.Sub(static, "static")
 	if err == nil {
 		mux.Handle("/", spaHandler(http.FS(assets)))
@@ -170,7 +211,8 @@ func statusFor(err error) int {
 	if strings.Contains(message, "not found") {
 		return http.StatusNotFound
 	}
-	if strings.Contains(message, "required") || errors.Is(err, fs.ErrInvalid) {
+	if strings.Contains(message, "required") || strings.Contains(message, "invalid") ||
+		strings.Contains(message, "still used") || strings.Contains(message, "cannot") || errors.Is(err, fs.ErrInvalid) {
 		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError

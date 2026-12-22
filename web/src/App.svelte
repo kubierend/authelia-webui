@@ -12,11 +12,18 @@
     resetUserPassword,
     rotateClientSecret,
     updateUser,
-    updateClient
+    updateClient,
+    listGroups,
+    saveGroup,
+    deleteGroup,
+    getAccess,
+    updateAccess
   } from './api.js';
   import { renderMarkdown } from './markdown.js';
 
-  let activeTab = 'users';
+  const TABS = ['users', 'groups', 'access', 'clients'];
+  const hashTab = typeof window !== 'undefined' ? window.location.hash.slice(1) : '';
+  let activeTab = TABS.includes(hashTab) ? hashTab : 'users';
   let config = { usersFile: '', configFile: '' };
   let users = [];
   let clients = [];
@@ -31,6 +38,15 @@
   let editingUsername = '';
   let editingClientId = '';
   let darkMode = false;
+  let groups = [];
+  let access = { defaultPolicy: 'deny', rules: [] };
+  let ruleRows = [];
+  let editingGroup = '';
+  let groupForm = { name: '', members: [] };
+  const POLICIES = ['two_factor', 'one_factor', 'deny', 'bypass'];
+  const RESTART_HINT = 'Restart Authelia to apply it.';
+
+  $: knownGroups = [...new Set([...groups.map((g) => g.name), ...splitList(userForm.groups)])].sort();
 
   let userForm = {
     username: '',
@@ -51,8 +67,13 @@
     authorizationPolicy: 'two_factor',
     requirePkce: true,
     tokenEndpointAuthMethod: '',
+    allowedGroups: [],
     extra: {}
   };
+
+  $: if (typeof window !== 'undefined' && TABS.includes(activeTab)) {
+    history.replaceState(null, '', `#${activeTab}`);
+  }
 
   onMount(() => {
     initTheme();
@@ -81,12 +102,15 @@
     loading = true;
     error = '';
     try {
-      [config, users, clients, clientTemplates] = await Promise.all([
+      [config, users, clients, clientTemplates, groups, access] = await Promise.all([
         getConfig(),
         listUsers(),
         listClients(),
-        listClientTemplates()
+        listClientTemplates(),
+        listGroups(),
+        getAccess()
       ]);
+      ruleRows = access.rules.map(toRuleRow);
     } catch (err) {
       error = err.message;
     } finally {
@@ -111,7 +135,7 @@
         };
       }
       resetUserForm();
-      users = await listUsers();
+      [users, groups] = await Promise.all([listUsers(), listGroups()]);
     } catch (err) {
       error = err.message;
     }
@@ -192,7 +216,8 @@
         };
       }
       resetClientForm();
-      clients = await listClients();
+      [clients, groups] = await Promise.all([listClients(), listGroups()]);
+      notice += `. ${RESTART_HINT}`;
     } catch (err) {
       error = err.message;
     }
@@ -247,6 +272,7 @@
       authorizationPolicy: client.authorizationPolicy || 'two_factor',
       requirePkce: client.requirePkce,
       tokenEndpointAuthMethod: client.tokenEndpointAuthMethod || '',
+      allowedGroups: client.allowedGroups || [],
       extra: client.extra || {}
     };
     selectedTemplateId = '';
@@ -266,6 +292,7 @@
       authorizationPolicy: 'two_factor',
       requirePkce: true,
       tokenEndpointAuthMethod: '',
+      allowedGroups: [],
       extra: {}
     };
     selectedTemplateId = '';
@@ -303,6 +330,7 @@
       authorizationPolicy: client.authorizationPolicy || 'two_factor',
       requirePkce: Boolean(client.requirePkce),
       tokenEndpointAuthMethod: client.tokenEndpointAuthMethod || '',
+      allowedGroups: [],
       extra: client.extra || {}
     };
   }
@@ -312,6 +340,114 @@
       ...userForm,
       groups: splitList(userForm.groups)
     };
+  }
+
+  function toggle(list, value) {
+    return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+  }
+
+  function toggleUserGroup(name) {
+    userForm.groups = toggle(splitList(userForm.groups), name).join(', ');
+  }
+
+  // ---- groups
+
+  function editGroup(group) {
+    editingGroup = group.name;
+    groupForm = { name: group.name, members: [...group.members] };
+  }
+
+  function resetGroupForm() {
+    editingGroup = '';
+    groupForm = { name: '', members: [] };
+  }
+
+  async function submitGroup() {
+    error = '';
+    notice = '';
+    try {
+      await saveGroup(groupForm.name.trim(), groupForm.members);
+      notice = `Saved group ${groupForm.name.trim()}`;
+      resetGroupForm();
+      [users, groups] = await Promise.all([listUsers(), listGroups()]);
+    } catch (err) {
+      error = err.message;
+    }
+  }
+
+  async function removeGroup(group) {
+    if (!window.confirm(`Remove group ${group.name} from all users?`)) {
+      return;
+    }
+    error = '';
+    notice = '';
+    try {
+      await deleteGroup(group.name);
+      notice = `Deleted group ${group.name}`;
+      if (editingGroup === group.name) {
+        resetGroupForm();
+      }
+      [users, groups] = await Promise.all([listUsers(), listGroups()]);
+    } catch (err) {
+      error = err.message;
+    }
+  }
+
+  // ---- access rules (first matching rule wins)
+
+  function toRuleRow(rule) {
+    const subjects = rule.subjects || [];
+    return {
+      domains: (rule.domains || []).join(', '),
+      groups: subjects.filter((s) => /^group:[^&]+$/.test(s)).map((s) => s.slice(6)),
+      others: subjects.filter((s) => !/^group:[^&]+$/.test(s)).join(', '),
+      policy: rule.policy || 'two_factor',
+      extra: rule.extra || null
+    };
+  }
+
+  function fromRuleRow(row) {
+    return {
+      domains: splitList(row.domains),
+      subjects: [...row.groups.map((g) => `group:${g}`), ...splitList(row.others)],
+      policy: row.policy,
+      extra: row.extra || undefined
+    };
+  }
+
+  function addRule() {
+    ruleRows = [...ruleRows, { domains: '', groups: [], others: '', policy: 'two_factor', extra: null }];
+  }
+
+  function moveRule(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= ruleRows.length) {
+      return;
+    }
+    const next = [...ruleRows];
+    [next[index], next[target]] = [next[target], next[index]];
+    ruleRows = next;
+  }
+
+  function removeRule(index) {
+    ruleRows = ruleRows.filter((_, i) => i !== index);
+  }
+
+  async function submitAccess() {
+    error = '';
+    notice = '';
+    try {
+      access = await updateAccess({ defaultPolicy: access.defaultPolicy, rules: ruleRows.map(fromRuleRow) });
+      ruleRows = access.rules.map(toRuleRow);
+      groups = await listGroups();
+      notice = `Saved access rules. ${RESTART_HINT}`;
+    } catch (err) {
+      error = err.message;
+    }
+  }
+
+  function describeExtra(extra) {
+    return Object.keys(extra || {}).join(', ');
   }
 
   function splitList(value) {
@@ -336,6 +472,8 @@
 
   <section class="tabs" aria-label="Sections">
     <button class:active={activeTab === 'users'} type="button" on:click={() => (activeTab = 'users')}>Users</button>
+    <button class:active={activeTab === 'groups'} type="button" on:click={() => (activeTab = 'groups')}>Groups</button>
+    <button class:active={activeTab === 'access'} type="button" on:click={() => (activeTab = 'access')}>Access rules</button>
     <button class:active={activeTab === 'clients'} type="button" on:click={() => (activeTab = 'clients')}>Clients</button>
   </section>
 
@@ -373,6 +511,13 @@
           Groups
           <input bind:value={userForm.groups} placeholder="admins, dev" />
         </label>
+        {#if knownGroups.length}
+          <div class="chips">
+            {#each knownGroups as name}
+              <button type="button" class="chip" class:on={splitList(userForm.groups).includes(name)} on:click={() => toggleUserGroup(name)}>{name}</button>
+            {/each}
+          </div>
+        {/if}
         <label class="check">
           <input bind:checked={userForm.disabled} type="checkbox" />
           Disabled
@@ -412,6 +557,106 @@
         {/if}
       </section>
     </section>
+  {:else if activeTab === 'groups'}
+    <section class="layout">
+      <form class="panel" on:submit|preventDefault={submitGroup}>
+        <div class="panel-title">
+          <h2>{editingGroup ? 'Edit Group' : 'Create Group'}</h2>
+          {#if editingGroup}
+            <button class="secondary compact" type="button" on:click={resetGroupForm}>Cancel</button>
+          {/if}
+        </div>
+        <label>
+          Name
+          <input bind:value={groupForm.name} autocomplete="off" disabled={Boolean(editingGroup)} required pattern="[A-Za-z0-9_.\-]+" />
+        </label>
+        <span class="hint">Members</span>
+        <div class="chips">
+          {#each users as user}
+            <button type="button" class="chip" class:on={groupForm.members.includes(user.username)} on:click={() => (groupForm.members = toggle(groupForm.members, user.username))}>{user.username}</button>
+          {/each}
+        </div>
+        <p class="hint">Groups live in the users file. What a group may open is set under Access rules and on each client.</p>
+        <button type="submit">Save group</button>
+      </form>
+
+      <section class="panel list">
+        <h2>Groups</h2>
+        {#if groups.length === 0}
+          <div class="empty">No groups yet</div>
+        {:else}
+          {#each groups as group}
+            <article class="row">
+              <div>
+                <strong>{group.name}</strong>
+                <span>{group.members.length ? group.members.join(', ') : 'no members'}</span>
+              </div>
+              <div class="meta">
+                <span>Sites: {group.domains.length ? group.domains.join(', ') : 'none by rule'}</span>
+                <span>OIDC clients: {group.clients.length ? group.clients.join(', ') : 'none restricted to it'}</span>
+              </div>
+              <div class="actions">
+                <button class="secondary compact" type="button" on:click={() => editGroup(group)}>Edit</button>
+                <button class="danger compact" type="button" on:click={() => removeGroup(group)}>Delete</button>
+              </div>
+            </article>
+          {/each}
+        {/if}
+      </section>
+    </section>
+  {:else if activeTab === 'access'}
+    <form class="panel access" on:submit|preventDefault={submitAccess}>
+      <div class="panel-title">
+        <h2>Access rules</h2>
+        <button type="submit">Save rules</button>
+      </div>
+      <p class="hint">Applies to sites behind Authelia's forward auth. Rules are checked top to bottom; the first rule that
+        matches the domain and the user wins. Users matching no rule get the default policy.</p>
+      <label class="inline">
+        Default policy
+        <select bind:value={access.defaultPolicy}>
+          {#each POLICIES as policy}<option value={policy}>{policy}</option>{/each}
+        </select>
+      </label>
+      {#each ruleRows as row, index}
+        <div class="rule">
+          <div class="rule-head">
+            <strong>Rule {index + 1}</strong>
+            <div class="actions">
+              <button class="secondary compact" type="button" on:click={() => moveRule(index, -1)} disabled={index === 0}>Up</button>
+              <button class="secondary compact" type="button" on:click={() => moveRule(index, 1)} disabled={index === ruleRows.length - 1}>Down</button>
+              <button class="danger compact" type="button" on:click={() => removeRule(index)}>Remove</button>
+            </div>
+          </div>
+          <div class="rule-grid">
+            <label>
+              Domains
+              <input bind:value={row.domains} placeholder="app.example.com, *.example.com" />
+            </label>
+            <label>
+              Policy
+              <select bind:value={row.policy}>
+                {#each POLICIES as policy}<option value={policy}>{policy}</option>{/each}
+              </select>
+            </label>
+          </div>
+          <span class="hint">Groups (none selected = everyone)</span>
+          <div class="chips">
+            {#each groups as group}
+              <button type="button" class="chip" class:on={row.groups.includes(group.name)} on:click={() => (row.groups = toggle(row.groups, group.name))}>{group.name}</button>
+            {/each}
+          </div>
+          <label>
+            Other subjects
+            <input bind:value={row.others} placeholder="user:alice, group:a & user:bob" />
+          </label>
+          {#if row.extra}
+            <p class="hint">Also kept from the file: {describeExtra(row.extra)}</p>
+          {/if}
+        </div>
+      {/each}
+      <button class="secondary" type="button" on:click={addRule}>Add rule</button>
+    </form>
   {:else}
     <section class="layout client-layout">
       <form class="panel" on:submit|preventDefault={submitClient}>
@@ -472,8 +717,17 @@
             <option value="two_factor">two_factor</option>
             <option value="one_factor">one_factor</option>
             <option value="deny">deny</option>
+            {#if !['two_factor', 'one_factor', 'deny'].includes(clientForm.authorizationPolicy)}
+              <option value={clientForm.authorizationPolicy}>{clientForm.authorizationPolicy} (custom policy)</option>
+            {/if}
           </select>
         </label>
+        <span class="hint">Allowed groups (none selected = every user)</span>
+        <div class="chips">
+          {#each groups as group}
+            <button type="button" class="chip" class:on={clientForm.allowedGroups.includes(group.name)} on:click={() => (clientForm.allowedGroups = toggle(clientForm.allowedGroups, group.name))}>{group.name}</button>
+          {/each}
+        </div>
         <label class="check">
           <input bind:checked={clientForm.requirePkce} type="checkbox" />
           Require PKCE
@@ -503,6 +757,7 @@
               <div class="meta">
                 <span>{client.redirectUris.join(', ')}</span>
                 <span>{client.scopes.join(', ')}</span>
+                <span>{client.allowedGroups?.length ? `Groups: ${client.allowedGroups.join(', ')}` : 'Every user'} · {client.authorizationPolicy}</span>
                 <span class="badge">{client.public ? 'public' : 'confidential'}</span>
               </div>
               <div class="actions">

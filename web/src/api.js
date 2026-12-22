@@ -90,3 +90,38 @@ export function rotateClientSecret(clientId) {
     body: JSON.stringify({})
   });
 }
+
+export function listGroups() {
+  return request('/api/groups');
+}
+
+export async function saveGroup(name, members) {
+  const response = await fetch(`/api/groups/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ members })
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error || `Request failed with ${response.status}`);
+  }
+}
+
+export async function deleteGroup(name) {
+  const response = await fetch(`/api/groups/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error || `Request failed with ${response.status}`);
+  }
+}
+
+export function getAccess() {
+  return request('/api/access');
+}
+
+export function updateAccess(payload) {
+  return request('/api/access', {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+}
