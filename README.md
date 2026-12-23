@@ -117,7 +117,8 @@ Do not give the UI the Docker socket itself (that is root on the host). Use a so
   docker-proxy:
     image: tecnativa/docker-socket-proxy:3.4
     environment:
-      ALLOW_RESTARTS: "1"   # POST /containers/{id}/(restart|stop|kill) only
+      ALLOW_RESTARTS: "1"   # POST /containers/{id}/(restart|stop|kill)
+      POST: "1"             # 3.x denies every POST without it; other POST endpoints stay off by default
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
 ```
