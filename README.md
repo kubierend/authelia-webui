@@ -86,10 +86,40 @@ npm --prefix web run build
 
 ## Notes
 
-- Authelia still needs to reload or watch its config files before changes become active. Changes to access rules
-  and OIDC clients need an Authelia restart.
+- Authelia reloads `users_database.yml` itself when `authentication_backend.file.watch: true`. Changes to access
+  rules and OIDC clients need an Authelia restart; see "Restarting Authelia".
 - A group cannot be deleted while a rule or client still names it: removing the subject from a rule would open the
   rule to everyone.
 - Generated passwords and client secrets are only shown once.
 - Manual secret entry is intentionally not supported; the Authelia CLI is the single source for generated secret material.
 - Presets are best-effort helpers based on Authelia’s integration docs. Check the rendered application setup notes before saving a client.
+
+## Restarting Authelia
+
+Access rules and OIDC clients live in `configuration.yml`, which Authelia only reads at start. Set
+`AUTHELIA_CONTAINER` and the UI restarts that container through the Docker Engine API a few seconds after the last
+such change (`AUTHELIA_RESTART_DELAY`, default `5s`; more changes in that time cause one restart). The UI shows a
+countdown and a "Restart now" button. With in-memory sessions a restart logs everyone out.
+
+| Variable | Default | |
+|---|---|---|
+| `AUTHELIA_CONTAINER` | unset (feature off) | Container name or ID to restart |
+| `DOCKER_HOST` | `unix:///var/run/docker.sock` | `unix://` path or `tcp://host:port` |
+| `AUTHELIA_RESTART_DELAY` | `5s` | Go duration |
+
+Do not give the UI the Docker socket itself (that is root on the host). Use a socket proxy that allows only restarts:
+
+```yaml
+  authelia-webui:
+    environment:
+      AUTHELIA_CONTAINER: authelia
+      DOCKER_HOST: tcp://docker-proxy:2375
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:3.4
+    environment:
+      ALLOW_RESTARTS: "1"   # POST /containers/{id}/(restart|stop|kill) only
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+```
+
+API: `GET /api/restart` (status), `POST /api/restart` (restart now).

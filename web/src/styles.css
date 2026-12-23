@@ -534,3 +534,13 @@ label.inline {
     grid-template-columns: 1fr;
   }
 }
+
+.alert.restart {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid #c79a2c;
+  background: rgba(199, 154, 44, 0.14);
+  color: var(--text);
+}

@@ -125,3 +125,11 @@ export function updateAccess(payload) {
     body: JSON.stringify(payload)
   });
 }
+
+export function getRestart() {
+  return request('/api/restart');
+}
+
+export function restartNow() {
+  return request('/api/restart', { method: 'POST' });
+}

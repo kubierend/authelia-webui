@@ -17,7 +17,9 @@
     saveGroup,
     deleteGroup,
     getAccess,
-    updateAccess
+    updateAccess,
+    getRestart,
+    restartNow
   } from './api.js';
   import { renderMarkdown } from './markdown.js';
 
@@ -44,7 +46,47 @@
   let editingGroup = '';
   let groupForm = { name: '', members: [] };
   const POLICIES = ['two_factor', 'one_factor', 'deny', 'bypass'];
-  const RESTART_HINT = 'Restart Authelia to apply it.';
+  let restartStatus = { enabled: false, pending: false };
+  let restartLost = false;
+  let restarting = false;
+  let now = Date.now();
+  $: RESTART_HINT = restartStatus.enabled
+    ? 'Authelia restarts in a few seconds to apply it.'
+    : 'Restart Authelia to apply it.';
+  $: restartIn = restartStatus.scheduledAt
+    ? Math.max(0, Math.ceil((new Date(restartStatus.scheduledAt).getTime() - now) / 1000))
+    : 0;
+
+  async function pollRestart() {
+    now = Date.now();
+    try {
+      const wasPending = restartStatus.pending || restarting;
+      restartStatus = await getRestart();
+      restartLost = false;
+      if (wasPending && !restartStatus.pending && restartStatus.lastRestart) {
+        notice = 'Authelia restarted, changes are active.';
+      }
+    } catch {
+      // After a restart Authelia has forgotten the session, so forward auth redirects this request to the login.
+      if (restartStatus.pending || restarting) {
+        restartLost = true;
+      }
+    }
+  }
+
+  async function triggerRestart() {
+    restarting = true;
+    error = '';
+    try {
+      restartStatus = await restartNow();
+      notice = 'Authelia restarted, changes are active.';
+    } catch (err) {
+      error = err.message;
+    } finally {
+      restarting = false;
+    }
+  }
+
 
   $: knownGroups = [...new Set([...groups.map((g) => g.name), ...splitList(userForm.groups)])].sort();
 
@@ -76,8 +118,16 @@
   }
 
   onMount(() => {
+    pollRestart();
+    const restartTimer = setInterval(() => {
+      now = Date.now();
+      if (restartStatus.pending || Date.now() % 10000 < 1000) {
+        pollRestart();
+      }
+    }, 1000);
     initTheme();
     loadAll();
+    return () => clearInterval(restartTimer);
   });
 
   function initTheme() {
@@ -482,6 +532,21 @@
   {/if}
   {#if notice}
     <div class="alert success">{notice}</div>
+  {/if}
+  {#if restartLost}
+    <div class="alert restart">
+      <span>Authelia restarted and ended all sessions, including this one.</span>
+      <button class="compact" type="button" on:click={() => window.location.reload()}>Log in again</button>
+    </div>
+  {:else if restartStatus.enabled && (restartStatus.pending || restarting)}
+    <div class="alert restart">
+      <span>
+        {restarting || restartIn === 0 ? 'Restarting Authelia' : `Authelia restarts in ${restartIn}s to apply the changes`}.
+        Everyone has to log in again afterwards.
+        {#if restartStatus.lastError}<br />Last attempt failed: {restartStatus.lastError}{/if}
+      </span>
+      <button class="compact" type="button" on:click={triggerRestart} disabled={restarting}>Restart now</button>
+    </div>
   {/if}
 
   {#if loading}

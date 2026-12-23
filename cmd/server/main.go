@@ -7,6 +7,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/kubierend/authelia-webui/internal/restart"
+
 	"github.com/kubierend/authelia-webui/internal/authelia"
 	"github.com/kubierend/authelia-webui/internal/httpapi"
 )
@@ -26,6 +28,16 @@ func main() {
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = ":8080"
 	}
+	delay, err := time.ParseDuration(envOrDefault("AUTHELIA_RESTART_DELAY", "5s"))
+	if err != nil {
+		slog.Error("invalid AUTHELIA_RESTART_DELAY", "error", err)
+		os.Exit(1)
+	}
+	cfg.Restarter, err = restart.New(os.Getenv("DOCKER_HOST"), os.Getenv("AUTHELIA_CONTAINER"), delay)
+	if err != nil {
+		slog.Error("invalid restart settings", "error", err)
+		os.Exit(1)
+	}
 
 	generator := authelia.NewCLISecretGenerator(cfg.AutheliaBinary)
 	store := authelia.NewStore(cfg.UsersFile, cfg.ConfigFile, generator)
@@ -35,7 +47,7 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	slog.Info("starting authelia webui", "addr", cfg.ListenAddr, "users_file", cfg.UsersFile, "config_file", cfg.ConfigFile)
+	slog.Info("starting authelia webui", "addr", cfg.ListenAddr, "users_file", cfg.UsersFile, "config_file", cfg.ConfigFile, "restart_container", os.Getenv("AUTHELIA_CONTAINER"))
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)

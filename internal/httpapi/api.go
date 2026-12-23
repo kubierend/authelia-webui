@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kubierend/authelia-webui/internal/authelia"
+	"github.com/kubierend/authelia-webui/internal/restart"
 )
 
 type Config struct {
@@ -19,6 +20,7 @@ type Config struct {
 	AutheliaBinary  string
 	DocsClientsDir  string
 	SecretGenerator string
+	Restarter       *restart.Restarter
 }
 
 type store interface {
@@ -90,6 +92,16 @@ func NewRouter(cfg Config, store store, static embed.FS) http.Handler {
 	mux.HandleFunc("POST /api/users/{username}/password", func(w http.ResponseWriter, r *http.Request) {
 		password, err := store.ResetUserPassword(r.PathValue("username"))
 		respondCreated(w, password, err)
+	})
+	mux.HandleFunc("GET /api/restart", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, cfg.Restarter.Status())
+	})
+	mux.HandleFunc("POST /api/restart", func(w http.ResponseWriter, r *http.Request) {
+		if err := cfg.Restarter.RestartNow(); err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, cfg.Restarter.Status())
 	})
 	mux.HandleFunc("GET /api/clients", func(w http.ResponseWriter, r *http.Request) {
 		clients, err := store.ListClients()
@@ -164,7 +176,38 @@ func NewRouter(cfg Config, store store, static embed.FS) http.Handler {
 	if err == nil {
 		mux.Handle("/", spaHandler(http.FS(assets)))
 	}
-	return mux
+	return restartOnConfigChange(cfg.Restarter, mux)
+}
+
+// restartOnConfigChange schedules an Authelia restart after a successful change to configuration.yml
+// (access rules, OIDC clients). Users and groups live in the users file, which Authelia watches itself.
+func restartOnConfigChange(r *restart.Restarter, next http.Handler) http.Handler {
+	if r == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		changesConfig := req.Method != http.MethodGet && req.Method != http.MethodHead &&
+			(req.URL.Path == "/api/access" || strings.HasPrefix(req.URL.Path, "/api/clients"))
+		if !changesConfig {
+			next.ServeHTTP(w, req)
+			return
+		}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, req)
+		if rec.status < 300 {
+			r.Schedule()
+		}
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
 }
 
 func decodeJSON(r *http.Request, target any) error {
